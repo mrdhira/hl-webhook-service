@@ -1,0 +1,47 @@
+# hl-webhook-services — copy to config.yaml and edit.
+#
+# Secrets rule: this file names environment variables (*_env) and never holds a
+# value. The receiver refuses to start on a target that inlines `hmac.secret`,
+# `bearer_token` or `token`. Inject the values through a 0600 env file.
+#
+# The parser accepts the subset of YAML shown here: nested maps, lists of maps,
+# scalars, inline [a, b] lists and # comments. Anything fancier is rejected with
+# a clear error rather than silently mis-read.
+
+# routes: which inbound paths exist; each maps to an (optional) per-route transform.
+routes:
+  /alert:
+    accept: [uptime-kuma, beszel, test]   # sources allowed on this path
+    transform: auto                       # auto = per-source normalizer
+
+# targets: where normalized events are forwarded.
+targets:
+  - id: hermes-homelab-alert
+    url: http://192.168.3.15:8644/webhooks/homelab-alert
+    method: POST
+    auth: hmac                            # hmac | bearer | none
+    hmac:
+      secret_env: WEBHOOK_HERMES_SECRET   # read from env, NEVER from config
+      header: X-Webhook-Signature         # value is "sha256=<hex>"
+    retry:
+      attempts: 5
+      backoff: [1, 5, 30, 300, 300]       # seconds between attempts
+    dedup_window_s: 600
+    timeout_s: 10
+
+  # Example future target — disabled so a missing OPENCLAW_TOKEN is not noise.
+  - id: openclaw-later
+    url: http://example.invalid/webhook
+    auth: bearer
+    bearer_token_env: OPENCLAW_TOKEN
+    enabled: false
+
+# receiver-level defaults. Every key here can be overridden by the matching
+# WEBHOOK_* environment variable (env > this file > built-in default).
+receiver:
+  host: 0.0.0.0
+  port: 8092
+  db_path: /data/db/events.db
+  allowed_sources_global: [uptime-kuma, beszel, test]
+  dedup_window_s: 600
+  log_level: INFO

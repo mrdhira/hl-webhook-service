@@ -1,0 +1,75 @@
+# Single-container deployment. Caddy terminates TLS in front and is the only
+# thing that can reach this service — see the deployment blueprint in
+# REQUIREMENTS.md. Build + test only for now; not deployed to the box.
+
+services:
+  webhook-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Must match the owner of ./storage, or SQLite cannot write the database.
+        # Default 1000 = the first human user on a typical homelab box; override
+        # with `APP_UID=$(id -u) APP_GID=$(id -g) docker compose build`.
+        APP_UID: "${APP_UID:-1000}"
+        APP_GID: "${APP_GID:-1000}"
+    image: hl-webhook-services:latest
+    container_name: webhook-api
+    restart: unless-stopped
+
+    environment:
+      # Must land on the mounted volume, or the audit log and the retry queue
+      # die with the container.
+      WEBHOOK_DB_PATH: /data/db/events.db
+      WEBHOOK_CONFIG: /app/config.yaml
+      WEBHOOK_LOG_LEVEL: INFO
+      WEBHOOK_HTTP_TIMEOUT_S: "10"
+
+    # Secrets come from a 0600 file on the host, never from this compose file
+    # and never from config.yaml. See backend/.env.example for the variable
+    # names; config.yaml only references them via *_env.
+    env_file:
+      - ./secrets.env
+
+    ports:
+      # Secured: bound to the docker gateway (172.18.0.1) — reachable by Caddy on
+      # the proxy net, but NOT on the raw LAN. LAN port 8092 stays closed;
+      # webhook-api.service.home.arpa (Caddy) is the only front door.
+      - "172.18.0.1:8092:8092"
+
+    volumes:
+      # Bind mount: the SQLite audit log must survive a rebuild and stay
+      # inspectable from the host. ./storage/db is committed to the repo (via
+      # .gitkeep) precisely so it exists before the first `up` — Docker would
+      # otherwise create it as root, and the uid-1000 process inside could not
+      # open the database. If your host uid is not 1000, build with
+      #   APP_UID=$(id -u) APP_GID=$(id -g) docker compose build
+      - ./storage/db:/data/db
+      # Routes and targets, editable without a rebuild. Read-only: the service
+      # never writes its own config.
+      - ./config.yaml:/app/config.yaml:ro
+
+    # A receiver that only signs and forwards JSON; 256 MB is generous.
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 256
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8092/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    security_opt:
+      - no-new-privileges:true
+
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    # The shared reverse-proxy network Caddy already sits on. Created outside
+    # this project (`docker network create proxy`), hence external.
+    external: true
+    name: proxy

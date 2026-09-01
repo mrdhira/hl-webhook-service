@@ -1,0 +1,64 @@
+# ============ SECRETS / CREDENTIALS — never commit these ============
+.env
+.env.*
+!.env.example
+secrets.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.sops.yaml
+.sudopw
+sudo*
+
+# The live receiver config: it only *names* secrets, but it also names internal
+# hosts and target URLs. config.example.yaml is the committed template.
+config.yaml
+
+# ============ PYTHON ============
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# ============ DATA / DB (audit log + retry queue, never in git) ==========
+*.db
+*.sqlite
+*.sqlite3
+# SQLite runs in WAL mode, so these sidecars always sit next to the database
+# and are not matched by *.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+data/
+
+# keep small test fixtures that we intentionally commit
+!tests/fixtures/
+!tests/fixtures/**
+
+# host volume for the container: the *directory* is committed (via .gitkeep) so
+# a fresh clone has it before `docker compose up` — otherwise Docker creates the
+# bind-mount source as root and the uid-1000 container cannot open the database.
+# The database itself is still ignored.
+storage/db/*
+!storage/db/.gitkeep
+
+# ============ EDITOR / OS ============
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*.log
+
+# ============ AGENT / RUNTIME ARTIFACTS ============
+.herdr/
+.session/

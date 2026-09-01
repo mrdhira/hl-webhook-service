@@ -1,0 +1,48 @@
+# Build context hygiene: keep the image small and the build cache stable.
+
+.git
+.gitignore
+.github
+
+# Installed inside the image, never copied in.
+**/.venv
+
+# Python caches
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+**/*.egg-info
+
+# Runtime data — lives on the host volume, not in the image.
+storage
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite*
+**/data
+
+# Secrets — belt and braces; these are git-ignored already.
+**/.env
+**/.env.*
+!**/.env.example
+secrets.env
+**/*.pem
+**/*.key
+
+# The real config is bind-mounted at runtime; only config.example.yaml is baked in.
+config.yaml
+
+# Editor / OS
+**/.vscode
+**/.idea
+**/.DS_Store
+**/*.swp
+**/*.log
+
+# Docs and compose don't affect the build.
+docker-compose.yml
+README.md
+REQUIREMENTS.md
