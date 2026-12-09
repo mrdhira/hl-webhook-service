@@ -349,6 +349,14 @@ class Target:
                     "(the v2 signature is bare hex); remove it"
                 )
             self.hmac_header = str(hmac_block.get("header") or DEFAULT_HMAC_V2_HEADER)
+            # The realistic migration mistake: adding `version: v2` to a block
+            # that still names the v1 header. Hermes would answer 401, so fail here.
+            if self.hmac_header.strip().lower() == DEFAULT_HMAC_HEADER.lower():
+                raise ConfigError(
+                    f"target '{self.id}': hmac.header {self.hmac_header!r} is the v1 header "
+                    f"and cannot carry a v2 signature; remove it to use "
+                    f"{DEFAULT_HMAC_V2_HEADER} or name a different header"
+                )
             self.hmac_prefix = ""
             self.hmac_timestamp_header = HMAC_V2_TIMESTAMP_HEADER
         else:

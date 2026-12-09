@@ -179,6 +179,25 @@ def test_hmac_v2_defaults():
     assert target.hmac_timestamp_header == "X-Webhook-Timestamp"
 
 
+@pytest.mark.parametrize(
+    "header", ["X-Webhook-Signature", "x-webhook-signature", "X-WEBHOOK-SIGNATURE", " X-Webhook-Signature "]
+)
+def test_hmac_v2_on_the_v1_header_is_rejected(header):
+    with pytest.raises(ConfigError, match="is the v1 header and cannot carry a v2 signature"):
+        _hmac_target(version="v2", header=header)
+
+
+def test_hmac_v2_with_the_v2_header_named_explicitly_is_accepted():
+    target = _hmac_target(version="v2", header="X-Webhook-Signature-V2")
+    assert target.hmac_header == "X-Webhook-Signature-V2"
+    assert target.hmac_timestamp_header == "X-Webhook-Timestamp"
+
+
+def test_v1_may_still_name_the_v1_header_explicitly():
+    target = _hmac_target(version="v1", header="X-Webhook-Signature")
+    assert target.hmac_header == "X-Webhook-Signature"
+
+
 def test_hmac_v2_header_may_be_overridden():
     target = _hmac_target(version="v2", header="X-Other")
     assert target.hmac_header == "X-Other"

@@ -26,7 +26,8 @@ targets:
       # 401 to the v1 body-only signature, even from loopback.
       #   v2 -> X-Webhook-Signature-V2: hex HMAC-SHA256 over "<unix-seconds>.<body>"
       #         X-Webhook-Timestamp:    the signed <unix-seconds> (fixed name)
-      #         `header` may rename the signature header; `prefix` is an error.
+      #         `header` may rename the signature header (but not to the v1
+      #         X-Webhook-Signature — delete that line when migrating); `prefix` is an error.
       #         Hermes rejects a timestamp > 300 s off its clock: keep NTP in sync.
       #   v1 -> header (default X-Webhook-Signature) = prefix + hex HMAC(body),
       #         prefix defaults to "sha256=". For Hermes < 1.0.0 and other receivers.

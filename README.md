@@ -111,7 +111,8 @@ the exact bytes sent (compact, key-sorted JSON), so a receiver can recompute it 
 **Hermes >= 1.0.0 needs `version: v2`.** It rejects the v1 body-only signature with `401`, even
 from loopback. With v2:
 
-- `header` may rename the signature header (default `X-Webhook-Signature-V2`); the timestamp
+- `header` may rename the signature header (default `X-Webhook-Signature-V2`), but naming the
+  v1 header `X-Webhook-Signature` (any case) under v2 is a config error; the timestamp
   header is always `X-Webhook-Timestamp`.
 - Setting `prefix` is a config error — the v2 signature is bare hex.
 - Unknown `version` values are a config error.
