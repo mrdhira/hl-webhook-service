@@ -54,11 +54,27 @@ def sign_body(secret: str, body: bytes) -> str:
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
-def build_headers(target: Target, body: bytes) -> dict[str, str]:
+def sign_body_v2(secret: str, body: bytes, timestamp: int) -> str:
+    """Hermes v2 signature: HMAC-SHA256 of ``b"<timestamp>." + body`` as lowercase hex.
+
+    ``timestamp`` is integer Unix seconds and must be sent unchanged in the
+    timestamp header; the receiver rejects values more than 300 s off its clock.
+    """
+    message = str(int(timestamp)).encode("ascii") + b"." + body
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def build_headers(
+    target: Target, body: bytes, *, now: Callable[[], float] = time.time
+) -> dict[str, str]:
     """Headers for one request, including the target's auth.
 
     Raises :class:`ConfigError` when the target's secret env var is unset —
     callers treat that as a *skipped* delivery, never as a silent unsigned send.
+
+    ``now`` is only read for ``hmac.version: v2``. It defaults to the real wall
+    clock on purpose: the receiver checks the timestamp against *its* clock, and
+    this runs once per attempt, so a retry 300 s later is signed afresh.
     """
     headers: dict[str, str] = {
         "Content-Type": "application/json",
@@ -68,7 +84,13 @@ def build_headers(target: Target, body: bytes) -> dict[str, str]:
 
     if target.auth == "hmac":
         secret = target.resolve_secret()
-        headers[target.hmac_header] = f"{target.hmac_prefix}{sign_body(secret, body)}"
+        if target.hmac_version == "v2":
+            assert target.hmac_timestamp_header is not None  # set by Target for v2
+            timestamp = int(now())
+            headers[target.hmac_header] = sign_body_v2(secret, body, timestamp)
+            headers[target.hmac_timestamp_header] = str(timestamp)
+        else:
+            headers[target.hmac_header] = f"{target.hmac_prefix}{sign_body(secret, body)}"
     elif target.auth == "bearer":
         headers["Authorization"] = f"Bearer {target.resolve_secret()}"
     return headers
