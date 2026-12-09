@@ -69,7 +69,7 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
   backoff clamping, env precedence, no secret in any dump.
 - `test_normalize.py` — Uptime Kuma / Beszel / test mappings, status + severity, timestamps,
   source sniffing, header redaction.
-- `test_forwarder.py` — HMAC against an independently computed digest, bearer, `none`, retry
+- `test_forwarder.py` — HMAC v1 and v2 against independently computed digests, bearer, `none`, retry
   and backoff, terminal 4xx, dedup, skipped-without-secret, crash recovery.
 - `test_api.py` — `/health`, `/alert` (202, persistence, ack-fast while the target is down),
   `/events`, `/events/{id}`, and that no credential reaches the DB file or the API.
