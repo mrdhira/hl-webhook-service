@@ -142,7 +142,7 @@ class Acceptance:
 class Forwarder:
     """Owns the delivery side: dedup, signing, retry, fan-out.
 
-    ``client_factory``, ``sleep`` and ``clock`` are injected so the tests can
+    ``client_factory``, ``sleep``, ``clock`` and ``signing_clock`` are injected so the tests can
     run the real retry loop against a mock transport without waiting out a
     300-second backoff or a wall clock.
     """
@@ -155,6 +155,7 @@ class Forwarder:
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.time,
+        signing_clock: Callable[[], float] = time.time,
         max_body_bytes: int = 0,
     ) -> None:
         self.config = config
@@ -164,6 +165,11 @@ class Forwarder:
         self.client_factory = client_factory or (lambda: httpx.AsyncClient())
         self.sleep = sleep or asyncio.sleep
         self.clock = clock
+        # Separate from ``clock`` on purpose: ``clock`` drives dedup and is faked
+        # wholesale in tests, while this one stamps hmac v2 signatures, which a
+        # receiver checks against its own wall clock. Tests inject it as the
+        # ``now`` seam of :func:`build_headers` to prove retries are re-signed.
+        self.signing_clock = signing_clock
         self.max_body_bytes = max_body_bytes
 
     # -- accept (synchronous, runs before the 202) ---------------------------
@@ -289,7 +295,7 @@ class Forwarder:
         for attempt in range(1, target.retry.attempts + 1):
             result.attempts = attempt
             try:
-                headers = build_headers(target, body)
+                headers = build_headers(target, body, now=self.signing_clock)
             except ConfigError as exc:
                 # The secret vanished between accept and dispatch. Terminal:
                 # retrying cannot conjure an env var.

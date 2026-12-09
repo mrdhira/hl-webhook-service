@@ -485,17 +485,41 @@ def test_v2_header_name_is_overridable_but_timestamp_header_is_fixed(monkeypatch
 
 
 def test_v2_retry_is_signed_afresh(secrets, make_forwarder, recorder):
+    """Each attempt gets a new timestamp and a signature over that timestamp.
+
+    The signing clock only moves when the forwarder sleeps between attempts,
+    so a forwarder that built the headers once before the retry loop would
+    send the first timestamp twice and fail here.
+    """
     forwarder = make_forwarder(V2_CONFIG, db_name="v2-retry.db")
+    signing_now = [1_700_000_000.0]
+    slept: list[float] = []
+
+    async def sleep_and_advance(seconds: float) -> None:
+        slept.append(seconds)
+        signing_now[0] += seconds
+
+    forwarder.signing_clock = lambda: signing_now[0]
+    forwarder.sleep = sleep_and_advance
     recorder.program(V2_PATH, 503)
     _, results = deliver(forwarder, an_event())
 
     first, second = recorder.for_path(V2_PATH)
     body = recorder.body_for_path(V2_PATH)
-    for request in (first, second):
-        ts = request.headers["X-Webhook-Timestamp"]
-        assert request.headers["X-Webhook-Signature-V2"] == _hermes_v2_expected(
-            HMAC_SECRET, ts, body
-        )
+    ts1 = int(first.headers["X-Webhook-Timestamp"])
+    ts2 = int(second.headers["X-Webhook-Timestamp"])
+
+    assert slept == [1]  # V2_CONFIG backoff[0]
+    assert ts1 == 1_700_000_000
+    assert ts2 > ts1
+    assert ts2 == 1_700_000_001
+    assert first.headers["X-Webhook-Signature-V2"] == _hermes_v2_expected(
+        HMAC_SECRET, str(ts1), body
+    )
+    assert second.headers["X-Webhook-Signature-V2"] == _hermes_v2_expected(
+        HMAC_SECRET, str(ts2), body
+    )
+    assert second.headers["X-Webhook-Signature-V2"] != first.headers["X-Webhook-Signature-V2"]
     assert results[V2_TARGET].status == DELIVERED
     assert results[V2_TARGET].attempts == 2
 
