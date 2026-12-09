@@ -396,3 +396,146 @@ def test_a_queued_row_for_a_removed_target_is_dropped(secrets, make_forwarder, r
     )
     assert delivery["status"] == SKIPPED
     assert "unknown target id" in delivery["last_error"]
+
+
+# --- hmac.version v2 (Hermes >= 1.0.0) ----------------------------------------
+V2_PATH = "/webhooks/homelab-alert-v2"
+V2_TARGET = "hermes-v2-test"
+V2_CONFIG = f"""
+targets:
+  - id: {V2_TARGET}
+    url: http://hermes.invalid{V2_PATH}
+    auth: hmac
+    hmac:
+      secret_env: {HMAC_SECRET_ENV}
+      version: v2
+    retry:
+      attempts: 2
+      backoff: [1, 2]
+    dedup_window_s: 0
+"""
+
+
+def _v2_target(monkeypatch, **hmac_extra):
+    from app.config import Target
+
+    monkeypatch.setenv(HMAC_SECRET_ENV, HMAC_SECRET)
+    return Target(
+        {
+            "id": "t",
+            "url": "http://x.invalid/h",
+            "auth": "hmac",
+            "hmac": {"secret_env": HMAC_SECRET_ENV, "version": "v2", **hmac_extra},
+        }
+    )
+
+
+def _hermes_v2_expected(secret: str, timestamp: str, body: bytes) -> str:
+    """The spec, written out by hand: hex HMAC-SHA256 over b"<ts>." + body."""
+    return hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+
+
+def test_v2_signature_matches_an_independent_computation(secrets, make_forwarder, recorder):
+    import time
+
+    forwarder = make_forwarder(V2_CONFIG, db_name="v2.db")
+    before = int(time.time())
+    _, results = deliver(forwarder, an_event())
+    after = int(time.time())
+
+    request = recorder.for_path(V2_PATH)[0]
+    body = recorder.body_for_path(V2_PATH)
+    raw_ts = request.headers["X-Webhook-Timestamp"]
+    signature = request.headers["X-Webhook-Signature-V2"]
+
+    # Timestamp: a plain integer of epoch seconds, taken from the real clock
+    # (not the forwarder's fake one) and well inside Hermes' 300 s window.
+    assert raw_ts.isdigit()
+    assert before <= int(raw_ts) <= after
+    assert abs(int(raw_ts) - time.time()) < 300
+
+    # Signature: bare lowercase hex over "<ts>.<body>", no "sha256=" prefix.
+    assert signature == _hermes_v2_expected(HMAC_SECRET, raw_ts, body)
+    assert not signature.startswith("sha256=")
+    assert len(signature) == 64 and set(signature) <= set("0123456789abcdef")
+    # A v1 header alongside would be rejected by Hermes >= 1.0.0.
+    assert "X-Webhook-Signature" not in request.headers
+    assert results[V2_TARGET].status == DELIVERED
+
+
+def test_v2_signature_covers_the_timestamp(monkeypatch):
+    target = _v2_target(monkeypatch)
+    body = b'{"a":1}'
+
+    headers = build_headers(target, body, now=lambda: 1_700_000_000.9)
+    assert headers["X-Webhook-Timestamp"] == "1700000000"  # truncated to whole seconds
+    assert headers["X-Webhook-Signature-V2"] == _hermes_v2_expected(HMAC_SECRET, "1700000000", body)
+    # Same body, different second -> different signature: no replay across time.
+    later = build_headers(target, body, now=lambda: 1_700_000_001.0)
+    assert later["X-Webhook-Signature-V2"] != headers["X-Webhook-Signature-V2"]
+    assert later["X-Webhook-Signature-V2"] == _hermes_v2_expected(HMAC_SECRET, "1700000001", body)
+
+
+def test_v2_header_name_is_overridable_but_timestamp_header_is_fixed(monkeypatch):
+    target = _v2_target(monkeypatch, header="X-Custom-Sig")
+    headers = build_headers(target, b"{}", now=lambda: 1_700_000_000)
+    assert headers["X-Custom-Sig"] == _hermes_v2_expected(HMAC_SECRET, "1700000000", b"{}")
+    assert headers["X-Webhook-Timestamp"] == "1700000000"
+    assert "X-Webhook-Signature-V2" not in headers
+
+
+def test_v2_retry_is_signed_afresh(secrets, make_forwarder, recorder):
+    forwarder = make_forwarder(V2_CONFIG, db_name="v2-retry.db")
+    recorder.program(V2_PATH, 503)
+    _, results = deliver(forwarder, an_event())
+
+    first, second = recorder.for_path(V2_PATH)
+    body = recorder.body_for_path(V2_PATH)
+    for request in (first, second):
+        ts = request.headers["X-Webhook-Timestamp"]
+        assert request.headers["X-Webhook-Signature-V2"] == _hermes_v2_expected(
+            HMAC_SECRET, ts, body
+        )
+    assert results[V2_TARGET].status == DELIVERED
+    assert results[V2_TARGET].attempts == 2
+
+
+def test_v2_refuses_to_send_unsigned(monkeypatch):
+    target = _v2_target(monkeypatch)
+    monkeypatch.delenv(HMAC_SECRET_ENV)
+    with pytest.raises(ConfigError, match="is not set"):
+        build_headers(target, b"{}")
+
+
+# --- v1 must not move ----------------------------------------------------------
+def test_v1_output_is_pinned_to_a_known_digest(monkeypatch):
+    """Golden value captured from the pre-v2 code; v1 targets depend on it."""
+    from app.config import Target
+
+    monkeypatch.setenv("GOLDEN_SECRET_ENV", "not-a-real-secret")
+    body = encode_body({"b": 2, "a": "x", "n": [1, 2]})
+    assert body == b'{"a":"x","b":2,"n":[1,2]}'
+    golden = "f428b1ade45ccbe42fb9be5216aa0f4eb57cbc492f0f4fc2775186a126b920c2"
+
+    for hmac_block in ({"secret_env": "GOLDEN_SECRET_ENV"},
+                       {"secret_env": "GOLDEN_SECRET_ENV", "version": "v1"}):
+        target = Target(
+            {"id": "t", "url": "http://x.invalid/h", "auth": "hmac", "hmac": hmac_block}
+        )
+        assert build_headers(target, body) == {
+            "Content-Type": "application/json",
+            "User-Agent": "hl-webhook-services",
+            "X-Webhook-Signature": f"sha256={golden}",
+        }
+    # And the golden value really is HMAC-SHA256 over the body alone.
+    assert hmac.new(b"not-a-real-secret", body, hashlib.sha256).hexdigest() == golden
+
+
+def test_v1_target_sends_no_v2_headers(secrets, make_forwarder, recorder):
+    forwarder = make_forwarder()
+    deliver(forwarder, an_event())
+
+    request = recorder.for_path(HMAC_PATH)[0]
+    assert request.headers["X-Webhook-Signature"].startswith("sha256=")
+    assert "X-Webhook-Signature-V2" not in request.headers
+    assert "X-Webhook-Timestamp" not in request.headers

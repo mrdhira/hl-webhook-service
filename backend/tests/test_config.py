@@ -142,6 +142,78 @@ def test_target_config_errors_are_clear(raw, match):
         Target(raw)
 
 
+# --- hmac.version ----------------------------------------------------------------
+def _hmac_target(**hmac_block):
+    return Target(
+        {
+            "id": "t",
+            "url": "http://x.invalid/h",
+            "auth": "hmac",
+            "hmac": {"secret_env": "E", **hmac_block},
+        }
+    )
+
+
+def test_hmac_version_defaults_to_v1_with_todays_header_and_prefix():
+    target = _hmac_target()
+    assert target.hmac_version == "v1"
+    assert target.hmac_header == "X-Webhook-Signature"
+    assert target.hmac_prefix == "sha256="
+    assert target.hmac_timestamp_header is None
+
+
+def test_explicit_v1_is_the_same_as_the_default():
+    explicit, default = _hmac_target(version="v1"), _hmac_target()
+    assert (explicit.hmac_version, explicit.hmac_header, explicit.hmac_prefix) == (
+        default.hmac_version,
+        default.hmac_header,
+        default.hmac_prefix,
+    )
+
+
+def test_hmac_v2_defaults():
+    target = _hmac_target(version="v2")
+    assert target.hmac_version == "v2"
+    assert target.hmac_header == "X-Webhook-Signature-V2"
+    assert target.hmac_prefix == ""
+    assert target.hmac_timestamp_header == "X-Webhook-Timestamp"
+
+
+def test_hmac_v2_header_may_be_overridden():
+    target = _hmac_target(version="v2", header="X-Other")
+    assert target.hmac_header == "X-Other"
+    assert target.hmac_timestamp_header == "X-Webhook-Timestamp"
+
+
+@pytest.mark.parametrize("version", ["v3", "2", "V2.1", "sha256"])
+def test_unknown_hmac_version_is_rejected(version):
+    with pytest.raises(ConfigError, match="unknown hmac.version"):
+        _hmac_target(version=version)
+
+
+@pytest.mark.parametrize("prefix", ["sha256=", "v2="])
+def test_hmac_v2_with_a_prefix_is_rejected(prefix):
+    with pytest.raises(ConfigError, match="hmac.prefix is not allowed with hmac.version v2"):
+        _hmac_target(version="v2", prefix=prefix)
+
+
+def test_hmac_v2_parsed_from_yaml():
+    document = parse_yaml(
+        """
+targets:
+  - id: h
+    url: http://hermes.invalid/hook
+    auth: hmac
+    hmac:
+      secret_env: SOME_ENV
+      version: v2
+"""
+    )
+    target = Config(document).target("h")
+    assert target.hmac_version == "v2"
+    assert target.hmac_header == "X-Webhook-Signature-V2"
+
+
 def test_duplicate_target_ids_are_rejected():
     raw = {"id": "same", "url": "http://x.invalid/h"}
     with pytest.raises(ConfigError, match="duplicate target id"):
