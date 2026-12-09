@@ -54,11 +54,27 @@ def sign_body(secret: str, body: bytes) -> str:
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
-def build_headers(target: Target, body: bytes) -> dict[str, str]:
+def sign_body_v2(secret: str, body: bytes, timestamp: int) -> str:
+    """Hermes v2 signature: HMAC-SHA256 of ``b"<timestamp>." + body`` as lowercase hex.
+
+    ``timestamp`` is integer Unix seconds and must be sent unchanged in the
+    timestamp header; the receiver rejects values more than 300 s off its clock.
+    """
+    message = str(int(timestamp)).encode("ascii") + b"." + body
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def build_headers(
+    target: Target, body: bytes, *, now: Callable[[], float] = time.time
+) -> dict[str, str]:
     """Headers for one request, including the target's auth.
 
     Raises :class:`ConfigError` when the target's secret env var is unset —
     callers treat that as a *skipped* delivery, never as a silent unsigned send.
+
+    ``now`` is only read for ``hmac.version: v2``. It defaults to the real wall
+    clock on purpose: the receiver checks the timestamp against *its* clock, and
+    this runs once per attempt, so a retry 300 s later is signed afresh.
     """
     headers: dict[str, str] = {
         "Content-Type": "application/json",
@@ -68,7 +84,13 @@ def build_headers(target: Target, body: bytes) -> dict[str, str]:
 
     if target.auth == "hmac":
         secret = target.resolve_secret()
-        headers[target.hmac_header] = f"{target.hmac_prefix}{sign_body(secret, body)}"
+        if target.hmac_version == "v2":
+            assert target.hmac_timestamp_header is not None  # set by Target for v2
+            timestamp = int(now())
+            headers[target.hmac_header] = sign_body_v2(secret, body, timestamp)
+            headers[target.hmac_timestamp_header] = str(timestamp)
+        else:
+            headers[target.hmac_header] = f"{target.hmac_prefix}{sign_body(secret, body)}"
     elif target.auth == "bearer":
         headers["Authorization"] = f"Bearer {target.resolve_secret()}"
     return headers
@@ -120,7 +142,7 @@ class Acceptance:
 class Forwarder:
     """Owns the delivery side: dedup, signing, retry, fan-out.
 
-    ``client_factory``, ``sleep`` and ``clock`` are injected so the tests can
+    ``client_factory``, ``sleep``, ``clock`` and ``signing_clock`` are injected so the tests can
     run the real retry loop against a mock transport without waiting out a
     300-second backoff or a wall clock.
     """
@@ -133,6 +155,7 @@ class Forwarder:
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.time,
+        signing_clock: Callable[[], float] = time.time,
         max_body_bytes: int = 0,
     ) -> None:
         self.config = config
@@ -142,6 +165,11 @@ class Forwarder:
         self.client_factory = client_factory or (lambda: httpx.AsyncClient())
         self.sleep = sleep or asyncio.sleep
         self.clock = clock
+        # Separate from ``clock`` on purpose: ``clock`` drives dedup and is faked
+        # wholesale in tests, while this one stamps hmac v2 signatures, which a
+        # receiver checks against its own wall clock. Tests inject it as the
+        # ``now`` seam of :func:`build_headers` to prove retries are re-signed.
+        self.signing_clock = signing_clock
         self.max_body_bytes = max_body_bytes
 
     # -- accept (synchronous, runs before the 202) ---------------------------
@@ -267,7 +295,7 @@ class Forwarder:
         for attempt in range(1, target.retry.attempts + 1):
             result.attempts = attempt
             try:
-                headers = build_headers(target, body)
+                headers = build_headers(target, body, now=self.signing_clock)
             except ConfigError as exc:
                 # The secret vanished between accept and dispatch. Terminal:
                 # retrying cannot conjure an env var.

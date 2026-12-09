@@ -28,6 +28,13 @@ KNOWN_SOURCES: tuple[str, ...] = ("uptime-kuma", "beszel", "test")
 
 DEFAULT_HMAC_HEADER = "X-Webhook-Signature"
 DEFAULT_HMAC_PREFIX = "sha256="
+# Signature schemes for ``auth: hmac``. v1 signs the body alone; v2 is the
+# Hermes >= 1.0.0 scheme: HMAC-SHA256 over "<unix-seconds>.<body>", bare hex,
+# with the signed timestamp sent alongside in its own header.
+HMAC_VERSIONS: tuple[str, ...] = ("v1", "v2")
+DEFAULT_HMAC_VERSION = "v1"
+DEFAULT_HMAC_V2_HEADER = "X-Webhook-Signature-V2"
+HMAC_V2_TIMESTAMP_HEADER = "X-Webhook-Timestamp"
 DEFAULT_ATTEMPTS = 5
 DEFAULT_BACKOFF: tuple[float, ...] = (1.0, 5.0, 30.0, 300.0, 300.0)
 DEFAULT_DEDUP_WINDOW_S = 600
@@ -324,8 +331,37 @@ class Target:
         if not isinstance(hmac_block, dict):
             raise ConfigError(f"target '{self.id}': hmac: must be a mapping")
         self.secret_env: str | None = None
-        self.hmac_header = str(hmac_block.get("header") or DEFAULT_HMAC_HEADER)
-        self.hmac_prefix = str(hmac_block.get("prefix", DEFAULT_HMAC_PREFIX))
+        version = str(hmac_block.get("version") or DEFAULT_HMAC_VERSION).strip().lower()
+        if version not in HMAC_VERSIONS:
+            raise ConfigError(
+                f"target '{self.id}': unknown hmac.version {hmac_block.get('version')!r}; "
+                f"expected one of {list(HMAC_VERSIONS)}"
+            )
+        self.hmac_version = version
+        # Only meaningful for v2; fixed by the Hermes spec, not configurable.
+        self.hmac_timestamp_header: str | None = None
+        if version == "v2":
+            # v2 signatures are bare hex. Refuse a prefix instead of silently
+            # dropping it, so a half-migrated v1 block fails loudly.
+            if hmac_block.get("prefix") not in (None, ""):
+                raise ConfigError(
+                    f"target '{self.id}': hmac.prefix is not allowed with hmac.version v2 "
+                    "(the v2 signature is bare hex); remove it"
+                )
+            self.hmac_header = str(hmac_block.get("header") or DEFAULT_HMAC_V2_HEADER)
+            # The realistic migration mistake: adding `version: v2` to a block
+            # that still names the v1 header. Hermes would answer 401, so fail here.
+            if self.hmac_header.strip().lower() == DEFAULT_HMAC_HEADER.lower():
+                raise ConfigError(
+                    f"target '{self.id}': hmac.header {self.hmac_header!r} is the v1 header "
+                    f"and cannot carry a v2 signature; remove it to use "
+                    f"{DEFAULT_HMAC_V2_HEADER} or name a different header"
+                )
+            self.hmac_prefix = ""
+            self.hmac_timestamp_header = HMAC_V2_TIMESTAMP_HEADER
+        else:
+            self.hmac_header = str(hmac_block.get("header") or DEFAULT_HMAC_HEADER)
+            self.hmac_prefix = str(hmac_block.get("prefix", DEFAULT_HMAC_PREFIX))
         if self.auth == "hmac":
             secret_env = str(hmac_block.get("secret_env") or "").strip()
             if not secret_env:

@@ -92,12 +92,40 @@ never written to SQLite, never logged:
 auth: hmac
 hmac:
   secret_env: WEBHOOK_HERMES_SECRET     # a *name*, not a value
-  header: X-Webhook-Signature           # value is "sha256=<hex>"
+  version: v2                           # required for Hermes >= 1.0.0; default is v1
 ```
 
 The receiver refuses a config that inlines `hmac.secret`, `bearer_token` or `token`. A target
 whose env var is unset is marked `skipped` — it is never sent unsigned. HMAC is computed over
 the exact bytes sent (compact, key-sorted JSON), so a receiver can recompute it verbatim.
+
+### HMAC signature versions
+
+`hmac.version` selects the scheme; it defaults to `v1`, so existing configs are unchanged.
+
+| version | headers sent | signed message |
+|---------|--------------|----------------|
+| `v1` (default) | `X-Webhook-Signature: sha256=<hex>` (`header` and `prefix` configurable) | body |
+| `v2` | `X-Webhook-Signature-V2: <hex>` (bare, no prefix) and `X-Webhook-Timestamp: <unix-seconds>` | `<unix-seconds>` + `.` + body |
+
+**Hermes >= 1.0.0 needs `version: v2`.** It rejects the v1 body-only signature with `401`, even
+from loopback. With v2:
+
+- `header` may rename the signature header (default `X-Webhook-Signature-V2`), but naming the
+  v1 header `X-Webhook-Signature` (any case) under v2 is a config error; the timestamp
+  header is always `X-Webhook-Timestamp`.
+- Setting `prefix` is a config error — the v2 signature is bare hex.
+- Unknown `version` values are a config error.
+- The timestamp is integer epoch seconds, taken from the wall clock on every attempt (so a
+  retry is signed afresh). Hermes rejects a timestamp more than 300 s off its own clock, so
+  keep both hosts' clocks NTP-synced.
+
+Verifying a v2 request (Python):
+
+```python
+expected = hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+ok = hmac.compare_digest(expected, sig) and abs(time.time() - int(ts)) <= 300
+```
 
 ## Run it locally
 
